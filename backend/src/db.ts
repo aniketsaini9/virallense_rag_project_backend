@@ -7,14 +7,18 @@ export type Db = pg.Pool;
 export type Queryable = pg.Pool | pg.PoolClient;
 
 export function createPool(databaseUrl: string): Db {
-  // Managed Postgres (Render, Neon, Supabase, ...) requires TLS but presents a cert chain
-  // Node doesn't trust by default. Local/docker-compose Postgres has no TLS at all.
   const isLocal = /localhost|127\.0\.0\.1|postgres:5432/.test(databaseUrl);
-  return new pg.Pool({
+  const pool = new pg.Pool({
     connectionString: databaseUrl,
     max: 10,
     ssl: isLocal ? undefined : { rejectUnauthorized: false },
+    // Managed Postgres (Render free tier) drops idle connections; retry transparently.
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
   });
+  // Without this handler an idle-connection drop crashes the process.
+  pool.on("error", (err) => console.error("[db] pool background error (connection will be replaced):", err.message));
+  return pool;
 }
 
 /** Run `fn` in one transaction; roll back if it throws. */

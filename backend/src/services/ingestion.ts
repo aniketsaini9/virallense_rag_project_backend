@@ -55,7 +55,7 @@ export class IngestionQueue {
       documentId,
       stage,
       progress,
-    ]);
+    ]).catch(() => undefined); // progress update is best-effort; a dropped connection retries on the next query
   }
 
   private async process(documentId: string): Promise<void> {
