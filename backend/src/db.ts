@@ -7,7 +7,14 @@ export type Db = pg.Pool;
 export type Queryable = pg.Pool | pg.PoolClient;
 
 export function createPool(databaseUrl: string): Db {
-  return new pg.Pool({ connectionString: databaseUrl, max: 10 });
+  // Managed Postgres (Render, Neon, Supabase, ...) requires TLS but presents a cert chain
+  // Node doesn't trust by default. Local/docker-compose Postgres has no TLS at all.
+  const isLocal = /localhost|127\.0\.0\.1|postgres:5432/.test(databaseUrl);
+  return new pg.Pool({
+    connectionString: databaseUrl,
+    max: 10,
+    ssl: isLocal ? undefined : { rejectUnauthorized: false },
+  });
 }
 
 /** Run `fn` in one transaction; roll back if it throws. */
