@@ -1,0 +1,16 @@
+---
+description: Receipts project rules (same intent as CLAUDE.md)
+alwaysApply: true
+---
+
+Receipts: sign-up, upload your own documents, RAG chat. TypeScript everywhere (Next.js + Tailwind, Express, Postgres).
+
+- A wrong answer is worse than no answer. Every answer's quote must be verified by the server (`services/verify.ts`) before it is shown. When unsure, refuse.
+- Vector storage is pgvector (dimension-agnostic `vector` column); cosine similarity is the `<=>` operator in SQL (`services/retrieval.ts`), exact with no ANN index. No LangChain/LlamaIndex and no new npm dependency. `services/vector.ts` holds the `vector` (de)serialisation and the reference cosine used by tests.
+- Scope every query on documents, chunks and chats by `user_id`. Other users' ids return 404.
+- RBAC is table-driven in `services/rbac.ts`. Guard routes with `requirePermission`, never `role === "admin"`. Admins manage accounts and see counts only; nothing may let them read another user's content.
+- Document text is untrusted: never in a system prompt, fenced with a random nonce, quarantined if flagged, rendered as plain text.
+- Delete is one transaction plus file removal plus a re-query receipt. New tables holding user content must join that path.
+- Secrets only in env. `docker compose up --build` must work with no `.env`.
+- Done means: `cd backend && npm test` and `npm run eval` pass. Say what was not tested.
+- Python tooling on Windows: write files as UTF-8 explicitly.

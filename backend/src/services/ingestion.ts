@@ -7,7 +7,7 @@ import { chunkBlocks } from "./chunking.js";
 import { embedInBatches } from "./embeddings.js";
 import { detectFileKind, extractDocument, ExtractionError } from "./extract/index.js";
 import { scanChunks } from "./safety.js";
-import { encodeVector } from "./vector.js";
+import { toVectorLiteral } from "./vector.js";
 
 /**
  * Ingestion pipeline:  file -> extract text (pages, tables) -> chunk -> embed -> scan -> store.
@@ -114,8 +114,9 @@ export class IngestionQueue {
           const values: unknown[] = [];
           const placeholders = batch.map((chunk, i) => {
             const o = i * 10;
-            values.push(documentId, doc.user_id, chunk.index, chunk.pageStart, chunk.pageEnd, chunk.kind, chunk.content, JSON.stringify(chunk.spans), encodeVector(vectors[start + i]!), flagged.has(chunk.index));
-            return `($${o + 1},$${o + 2},$${o + 3},$${o + 4},$${o + 5},$${o + 6},$${o + 7},$${o + 8},$${o + 9},$${o + 10})`;
+            values.push(documentId, doc.user_id, chunk.index, chunk.pageStart, chunk.pageEnd, chunk.kind, chunk.content, JSON.stringify(chunk.spans), toVectorLiteral(vectors[start + i]!), flagged.has(chunk.index));
+            // $…9 is the embedding, cast from pgvector's text format into the `vector` column.
+            return `($${o + 1},$${o + 2},$${o + 3},$${o + 4},$${o + 5},$${o + 6},$${o + 7},$${o + 8},$${o + 9}::vector,$${o + 10})`;
           });
           await client.query(
             `INSERT INTO chunks (document_id, user_id, chunk_index, page_start, page_end, kind, content, page_spans, embedding, flagged) VALUES ${placeholders.join(",")}`,

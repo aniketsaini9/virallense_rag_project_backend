@@ -1,9 +1,15 @@
 /**
- * Vector helpers. Embeddings are stored in Postgres as raw Float32 bytes (bytea):
- * 384 numbers * 4 bytes = 1.5 KB per chunk, compact and fast to decode.
+ * Vector helpers. Embeddings live in Postgres in a pgvector `vector` column, and similarity is
+ * computed inside the database with pgvector's cosine-distance operator `<=>` (see retrieval.ts).
+ * These helpers only (de)serialise a Float32 vector to pgvector's text format
+ *   [v0,v1,...,vN]
+ * which is what we bind as a query parameter and cast with `$n::vector`.
+ *
+ * The cosine functions below are the hand-worked reference used by the unit tests and by
+ * semantic.test.ts to check the embedding model; the live search no longer loops in JS.
  *
  *                      dot(A, B)
- *   cosine(A, B) = -----------------
+ *   cosine(A, B) = -----------------      (and  A <=> B  in SQL  =  1 - cosine(A, B))
  *                   |A|  *  |B|
  *
  * It measures the angle between two vectors and ignores their length:
@@ -11,15 +17,16 @@
  * By hand: A=[3,4] B=[4,3] -> dot=24, |A|=|B|=5 -> 24/25 = 0.96.
  */
 
-export function encodeVector(vector: Float32Array): Buffer {
-  return Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength);
+/** Serialise a vector into pgvector's text input format, e.g. `[0.25,-1.5,3.125]`. */
+export function toVectorLiteral(vector: Float32Array): string {
+  return `[${vector.join(",")}]`;
 }
 
-export function decodeVector(bytes: Buffer): Float32Array {
-  // Copy into a fresh, correctly aligned buffer: a pooled Buffer may start at an odd offset.
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return new Float32Array(copy.buffer);
+/** Parse pgvector's text output (`[a,b,c]`) back into a Float32Array. */
+export function parseVectorLiteral(text: string): Float32Array {
+  const inner = text.slice(1, -1).trim();
+  if (inner === "") return new Float32Array(0);
+  return Float32Array.from(inner.split(","), Number);
 }
 
 export function dot(a: Float32Array, b: Float32Array): number {

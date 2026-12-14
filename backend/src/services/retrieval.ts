@@ -1,6 +1,6 @@
 import type { AppContext } from "../context.js";
 import { truncate } from "../lib/text.js";
-import { cosineSimilarity, decodeVector } from "./vector.js";
+import { toVectorLiteral } from "./vector.js";
 import type { SourcePassage } from "./verify.js";
 
 /**
@@ -16,8 +16,10 @@ import type { SourcePassage } from "./verify.js";
  * Privacy: every query is scoped by `user_id` here, in SQL, before any ranking happens.
  * Only documents with status 'ready' are searched, so superseded versions can never appear.
  *
- * Brute-force cosine over all of a user's chunks is exact and fast for personal libraries
- * (10,000 chunks = a few ms of arithmetic). See docs/DECISIONS.md for when to move to an index.
+ * pgvector computes cosine distance (`<=>`) over all of a user's in-scope chunks inside Postgres,
+ * exactly (no approximate index), which is fast for personal libraries. The `vector` column is
+ * dimension-agnostic, so the same path serves the 384-dim production model and the 4096-dim test
+ * embedder; see docs/DECISIONS.md for why there is no ANN index yet and when to add one.
  */
 
 export interface Candidate {
@@ -112,17 +114,35 @@ export async function retrieve(
     return { sources: [], closest: [], trace };
   }
 
-  // 1. Vector search
+  // 1. Vector search — pgvector ranks every in-scope chunk by cosine distance (`<=>`) in the
+  //    database and returns only the closest POOL. `1 - distance` is the cosine similarity.
   let t = performance.now();
   const [queryVector] = await embedder.embed([searchedQuery]);
   trace.timingsMs.embed = performance.now() - t;
   trace.dimensions = queryVector!.length;
+  const qvec = toVectorLiteral(queryVector!);
+  // A question with no direction (a zero vector) matches nothing: skip it rather than ask pgvector
+  // to divide by zero (its cosine distance to a zero vector is NaN).
+  const queryHasDirection = queryVector!.some((value) => value !== 0);
 
   t = performance.now();
-  const stored = await db.query(`SELECT c.id, c.embedding FROM chunks c JOIN documents d ON d.id = c.document_id WHERE ${scope}`, scopeParams);
   const cosines = new Map<string, number>();
-  for (const row of stored.rows) cosines.set(row.id, cosineSimilarity(queryVector!, decodeVector(row.embedding)));
-  const vectorRanking = [...cosines].sort((a, b) => b[1] - a[1]).slice(0, POOL);
+  const vectorRanking: [string, number][] = [];
+  if (queryHasDirection) {
+    const stored = await db.query(
+      `SELECT c.id, 1 - (c.embedding <=> $4::vector) AS cosine
+         FROM chunks c JOIN documents d ON d.id = c.document_id
+        WHERE ${scope}
+        ORDER BY c.embedding <=> $4::vector
+        LIMIT ${POOL}`,
+      [...scopeParams, qvec],
+    );
+    for (const row of stored.rows) {
+      const cosine = Number(row.cosine);
+      cosines.set(row.id, cosine);
+      vectorRanking.push([row.id, cosine]);
+    }
+  }
   trace.timingsMs.vector = performance.now() - t;
   trace.bestCosine = vectorRanking[0]?.[1] ?? null;
 
@@ -153,6 +173,19 @@ export async function retrieve(
   // One shared common word ("give" in "give me a recipe" vs "giving notice") is not evidence of
   // relevance. A keyword match only counts when 2+ distinct terms match (or the question has just 1-2 terms).
   const lexicallyRelevant = trace.keywordBestMatched >= 2 || (terms.length <= 2 && trace.keywordBestMatched >= 1);
+
+  // Candidates found only by keyword search still need a cosine for the tie-break below and the
+  // trace. Score the ones the vector search did not already rank, with the same `<=>` operator.
+  if (queryHasDirection) {
+    const missing = [...new Set(keywordRows.map((row) => row.id as string))].filter((id) => !cosines.has(id));
+    if (missing.length > 0) {
+      const extra = await db.query(
+        `SELECT id, 1 - (embedding <=> $2::vector) AS cosine FROM chunks WHERE id = ANY($1::uuid[]) AND user_id = $3`,
+        [missing, qvec, input.userId],
+      );
+      for (const row of extra.rows) cosines.set(row.id, Number(row.cosine));
+    }
+  }
 
   // 3. Reciprocal Rank Fusion:  score = sum over lists of 1 / (60 + rank)
   const fused = new Map<string, { score: number; vectorRank: number | null; keywordRank: number | null }>();

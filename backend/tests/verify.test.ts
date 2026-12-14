@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { scanChunks, scanText } from "../src/services/safety.js";
 import { cleanCitationMarkers, findUngroundedFigures, verifyCitations, type SourcePassage } from "../src/services/verify.js";
-import { cosineSimilarity, decodeVector, dot, encodeVector, norm } from "../src/services/vector.js";
+import { cosineSimilarity, dot, norm, parseVectorLiteral, toVectorLiteral } from "../src/services/vector.js";
 
 const source = (id: number, content: string, extra: Partial<SourcePassage> = {}): SourcePassage => ({
   id, chunkId: `chunk-${id}`, documentId: `doc-${id}`, documentName: `Doc ${id}.pdf`, version: 1,
@@ -29,9 +29,10 @@ describe("cosine similarity (the by-hand example from the docs)", () => {
   it("rejects vectors of different lengths", () => {
     expect(() => cosineSimilarity(Float32Array.from([1]), Float32Array.from([1, 2]))).toThrow();
   });
-  it("round-trips through the bytea encoding", () => {
+  it("round-trips through the pgvector text encoding", () => {
     const original = Float32Array.from([0.25, -1.5, 3.125]);
-    expect(Array.from(decodeVector(encodeVector(original)))).toEqual(Array.from(original));
+    expect(toVectorLiteral(original)).toBe("[0.25,-1.5,3.125]");
+    expect(Array.from(parseVectorLiteral(toVectorLiteral(original)))).toEqual(Array.from(original));
   });
 });
 
